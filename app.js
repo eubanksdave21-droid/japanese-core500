@@ -42,21 +42,41 @@
   function on(sel, ev, fn) { $app.querySelectorAll(sel).forEach(el => el.addEventListener(ev, fn)); }
 
   /* ---------- audio (browser text to speech) ---------- */
-  let jaVoice = null;
+  let jaVoice = null, voiceCount = 0, lastUtter = null, ttsStatus = 'not tried yet';
   function pickVoice() {
-    const vs = speechSynthesis.getVoices().filter(v => /^ja/i.test(v.lang));
-    const pref = ['Google', 'Kyoko', 'O-ren', 'Otoya', 'Hattori', 'Nanami', 'Haruka'];
+    const all = speechSynthesis.getVoices(); voiceCount = all.length;
+    const vs = all.filter(v => /^ja/i.test(v.lang.replace('_', '-')));
+    const pref = ['Kyoko', 'O-ren', 'Otoya', 'Hattori', 'Google', 'Nanami', 'Haruka'];
     jaVoice = vs.sort((a, b) => score(b) - score(a))[0] || null;
-    function score(v) { const i = pref.findIndex(p => v.name.includes(p)); return (i < 0 ? 0 : 10 - i) + (v.localService ? 0 : 1); }
+    function score(v) { const i = pref.findIndex(p => v.name.includes(p)); return (i < 0 ? 0 : 10 - i) + (v.localService ? 2 : 0); }
   }
-  if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+  if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.addEventListener && speechSynthesis.addEventListener('voiceschanged', pickVoice); }
+  function toast(msg) {
+    let t = document.getElementById('toast');
+    if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
+    t.textContent = msg; t.className = 'show'; clearTimeout(t._h); t._h = setTimeout(() => t.className = '', 6000);
+  }
+  // Mobile browsers are fussy: cancel() right before speak() can swallow the new utterance (iOS Safari),
+  // utterances can be garbage-collected before they play (Chrome Android), and the engine can get stuck paused.
   function speak(text, slow) {
-    if (!('speechSynthesis' in window)) return;
-    speechSynthesis.cancel();
+    if (!('speechSynthesis' in window)) { ttsStatus = 'not supported'; return toast('This browser has no speech output.'); }
+    const synth = window.speechSynthesis;
+    if (!jaVoice) pickVoice();
     const u = new SpeechSynthesisUtterance(text.replace(/[〜~]/g, ''));
     u.lang = 'ja-JP'; if (jaVoice) u.voice = jaVoice;
-    u.rate = slow ? 0.6 : P.settings.rate;
-    speechSynthesis.speak(u);
+    u.rate = slow ? 0.6 : P.settings.rate; u.volume = 1; u.pitch = 1;
+    lastUtter = u; window._jtUtter = u; // keep a reference so it isn't garbage-collected
+    let started = false;
+    u.onstart = () => { started = true; ttsStatus = 'working'; };
+    u.onerror = e => { if (e.error === 'interrupted' || e.error === 'canceled') return; ttsStatus = 'error: ' + e.error; toast('Audio error: ' + e.error + '. ' + voiceHelp()); };
+    const go = () => { synth.resume(); synth.speak(u); };
+    if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(go, 120); } else go();
+    setTimeout(() => { if (!started && lastUtter === u) { ttsStatus = 'no sound started'; toast("Audio didn't start. " + voiceHelp()); } }, 2500);
+  }
+  function voiceHelp() {
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent)) return 'On iPhone: turn off the silent switch and raise the volume. If still silent: Settings, Accessibility, Spoken Content, Voices, add a Japanese voice.';
+    if (/Android/.test(navigator.userAgent)) return 'On Android: Settings, search "Text-to-speech", make sure Speech Services by Google is the engine and Japanese voice data is installed.';
+    return 'Check that a Japanese voice is installed.';
   }
 
   /* ---------- speech recognition + approximate grading ---------- */
@@ -203,7 +223,7 @@
       </section>
       <nav class="row"><button id="settings">Settings</button></nav>
       </main>`);
-    document.getElementById('switch').onclick = () => { speechSynthesis && speechSynthesis.cancel(); screenProfiles(); };
+    document.getElementById('switch').onclick = () => { if (window.speechSynthesis) speechSynthesis.cancel(); screenProfiles(); };
     document.getElementById('go').onclick = () => startSession(nextItems);
     const more = document.getElementById('more'); if (more) more.onclick = () => startSession(nextNew(5));
     document.getElementById('browse').onclick = screenBrowse;
@@ -413,7 +433,10 @@
       <label><input type="checkbox" id="auto" ${s.autoplay ? 'checked' : ''}> Play audio automatically</label>
       <label>Speech speed <input type="range" id="rate" min="0.5" max="1.2" step="0.1" value="${s.rate}"></label>
       <label><input type="checkbox" id="res" ${s.includeReserve ? 'checked' : ''}> Continue into the 156 reserve words after the core 500</label>
-      <p class="muted small">Voice: ${jaVoice ? esc(jaVoice.name) : 'No Japanese voice found. On iPhone: Settings, Accessibility, Spoken Content, Voices, Japanese. On Android: install Japanese in Google Text-to-speech.'}</p>
+      <h2>Audio check</h2>
+      <p class="muted small">Japanese voice: ${jaVoice ? esc(jaVoice.name) + ' (' + esc(jaVoice.lang) + ')' : 'none found'} · voices on device: ${voiceCount} · last result: ${esc(ttsStatus)}</p>
+      <button id="testv">🔊 Test audio</button>
+      ${jaVoice ? '' : `<p class="muted small">${esc(voiceHelp())}</p>`}
       <p class="muted small">Speech check: ${SR ? 'available' : 'not available in this browser'}. It's approximate: it checks that the right words were recognized, not your accent or pitch.</p>
       <h2>Back up</h2>
       <div class="row"><button id="exp">Download my progress</button><label class="filebtn">Restore from file<input type="file" id="imp" accept=".json,application/json"></label></div>
@@ -427,6 +450,7 @@
     document.getElementById('rom').onchange = e => { s.romaji = e.target.value; save(); };
     document.getElementById('furi').onchange = e => { s.furigana = e.target.checked; save(); };
     document.getElementById('auto').onchange = e => { s.autoplay = e.target.checked; save(); };
+    document.getElementById('testv').onclick = () => { speak('こんにちは。日本語の練習をしましょう。'); setTimeout(screenSettings, 3000); };
     document.getElementById('rate').onchange = e => { s.rate = +e.target.value; save(); speak('こんにちは'); };
     document.getElementById('res').onchange = e => { s.includeReserve = e.target.checked; save(); };
     document.getElementById('exp').onclick = () => {
