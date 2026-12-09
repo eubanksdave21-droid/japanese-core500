@@ -51,15 +51,25 @@
     function score(v) { const i = pref.findIndex(p => v.name.includes(p)); return (i < 0 ? 0 : 10 - i) + (v.localService ? 2 : 0); }
   }
   if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.addEventListener && speechSynthesis.addEventListener('voiceschanged', pickVoice); }
-  function toast(msg) {
+  // Short one-line notice; tapping it shows the details (if any), tapping again closes it.
+  function toast(msg, detail) {
     let t = document.getElementById('toast');
-    if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
-    t.textContent = msg; t.className = 'show'; clearTimeout(t._h); t._h = setTimeout(() => t.className = '', 6000);
+    if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+    const hide = () => { t.className = ''; };
+    t.innerHTML = esc(msg) + (detail ? ' <u>How to fix</u>' : '');
+    t.onclick = () => {
+      if (detail && !t._open) { t._open = true; clearTimeout(t._h); t.innerHTML = esc(detail) + '<small>Tap to close</small>'; }
+      else hide();
+    };
+    t._open = false; t.className = 'show'; clearTimeout(t._h); t._h = setTimeout(hide, detail ? 5000 : 4000);
   }
+  // Audio problems are reported once until the next session, not on every card.
+  let audioWarned = false;
+  function audioToast(msg, detail) { if (audioWarned) return; audioWarned = true; toast(msg, detail); }
   // Mobile browsers are fussy: cancel() right before speak() can swallow the new utterance (iOS Safari),
   // utterances can be garbage-collected before they play (Chrome Android), and the engine can get stuck paused.
   function speak(text, slow) {
-    if (!('speechSynthesis' in window)) { ttsStatus = 'not supported'; return toast('This browser has no speech output.'); }
+    if (!('speechSynthesis' in window)) { ttsStatus = 'not supported'; return audioToast('This browser has no speech output.'); }
     const synth = window.speechSynthesis;
     if (!jaVoice) pickVoice();
     const u = new SpeechSynthesisUtterance(text.replace(/[〜~]/g, ''));
@@ -68,10 +78,10 @@
     lastUtter = u; window._jtUtter = u; // keep a reference so it isn't garbage-collected
     let started = false;
     u.onstart = () => { started = true; ttsStatus = 'working'; };
-    u.onerror = e => { if (e.error === 'interrupted' || e.error === 'canceled') return; ttsStatus = 'error: ' + e.error; toast('Audio error: ' + e.error + '. ' + voiceHelp()); };
+    u.onerror = e => { if (e.error === 'interrupted' || e.error === 'canceled') return; ttsStatus = 'error: ' + e.error; audioToast('No audio (' + e.error + ').', voiceHelp()); };
     const go = () => { synth.resume(); synth.speak(u); };
     if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(go, 120); } else go();
-    setTimeout(() => { if (!started && lastUtter === u) { ttsStatus = 'no sound started'; toast("Audio didn't start. " + voiceHelp()); } }, 2500);
+    setTimeout(() => { if (!started && lastUtter === u) { ttsStatus = 'no sound started'; audioToast("Audio didn't play.", voiceHelp()); } }, 2500);
   }
   function voiceHelp() {
     if (/iPhone|iPad|iPod/.test(navigator.userAgent)) return 'On iPhone: turn off the silent switch and raise the volume. If still silent: Settings, Accessibility, Spoken Content, Voices, add a Japanese voice.';
@@ -205,8 +215,10 @@
       <section class="card">
         <h2>Today</h2>
         <p><b>${due}</b> reviews due · <b>${nextItems.length}</b> new item${nextItems.length === 1 ? '' : 's'}</p>
-        <button class="big primary" id="go" ${due + nextItems.length ? '' : 'disabled'}>${due + nextItems.length ? 'Start session' : 'Done for today'}</button>
-        ${!due && !nextItems.length ? '<button class="link" id="more">Learn a few more anyway</button>' : ''}
+        ${due + nextItems.length ? `<button class="big primary" id="go">${due ? 'Start session' : 'Start lesson'}</button>`
+          : next ? `<p class="muted small">You've finished today's ${P.settings.newPerDay} new items and all reviews. Stopping here is fine; you can also keep going.</p>
+            <button class="big primary" id="more">Learn the next 5</button>`
+          : '<p>Every item on the path is introduced. Reviews will come back as they fall due.</p>'}
       </section>
       <section class="card">
         <h2>The path</h2>
@@ -224,7 +236,7 @@
       <nav class="row"><button id="settings">Settings</button></nav>
       </main>`);
     document.getElementById('switch').onclick = () => { if (window.speechSynthesis) speechSynthesis.cancel(); screenProfiles(); };
-    document.getElementById('go').onclick = () => startSession(nextItems);
+    const go = document.getElementById('go'); if (go) go.onclick = () => startSession(nextItems);
     const more = document.getElementById('more'); if (more) more.onclick = () => startSession(nextNew(5));
     document.getElementById('browse').onclick = screenBrowse;
     document.getElementById('kana').onclick = screenKana;
@@ -234,7 +246,7 @@
   /* ---------- session ---------- */
   let S = null;
   function startSession(newItems) {
-    S = { queue: [], done: 0, again: 0, total: 0 };
+    S = { queue: [], done: 0, again: 0, total: 0 }; audioWarned = false;
     const due = dueCards(200);
     // Reviews first, then each new item: intro screen followed later by its cards.
     S.queue = due.map(id => ({ kind: 'card', id }));
@@ -256,7 +268,7 @@
     if (!P.introduced[v.id]) { P.introduced[v.id] = Date.now(); }
     reviewCard(v, type, step.id);
   }
-  const progressBar = () => `<div class="bar thin"><i style="width:${S ? ((S.total - S.queue.length) / Math.max(1, S.total) * 100).toFixed(0) : 0}%"></i></div>`;
+  const progressBar = () => `<div class="bar thin" role="progressbar" aria-label="Session progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${S ? Math.round((S.total - S.queue.length) / Math.max(1, S.total) * 100) : 0}"><i style="width:${S ? ((S.total - S.queue.length) / Math.max(1, S.total) * 100).toFixed(0) : 0}%"></i></div>`;
   const topBar = () => `<header><button class="link" id="quit">✕ End</button>${progressBar()}</header>`;
   function wireQuit() { document.getElementById('quit').onclick = () => { save(); screenHome(); }; }
 
@@ -269,7 +281,7 @@
       ${v.kanji ? `<div class="jp sub">${esc(v.kana)}</div>` : ''}
       ${romaji ? `<div class="romaji">${esc(v.romaji)}</div>` : ''}
       <div class="meaning">${esc(v.meaning)}</div>
-      <div class="row center"><button id="play">🔊 Play</button><button id="slow">🐢 Slow</button></div>
+      <div class="row center"><button id="play">🔊 Play</button><button id="slow" aria-label="Play slowly">🐢 Slow</button></div>
       <div class="example"><div class="jp">${exHTML(v, furi)}</div><div class="muted">${esc(v.exEn)}</div>
         <div class="row center"><button id="playex">🔊 Sentence</button></div></div>
       ${micWidget(v)}
@@ -279,8 +291,8 @@
         <a href="${img}" target="_blank" rel="noopener">Look at Japanese image results for ${esc(written(v))}</a>
       </details>
       ${v.ep ? `<p class="muted small">Japanese Made Easy podcast: ${esc(v.ep)}</p>` : ''}
-      <button class="big primary" id="gotit">Got it</button>
-      <button class="link" id="known">I already know this one</button>
+      <div class="actions"><button class="big primary" id="gotit">Got it, next</button>
+      <button class="link" id="known">I already know this one</button></div>
       </main>`);
     wireQuit();
     document.getElementById('play').onclick = () => speak(v.kana);
@@ -300,7 +312,7 @@
   function reviewCard(v, type, cid) {
     const c = P.cards[cid], furi = P.settings.furigana;
     let prompt = '';
-    if (type === 'listen') prompt = `<p class="tag">Listen · what does it mean?</p><div class="row center"><button class="big" id="play">🔊 Play</button><button id="slow">🐢</button></div>`;
+    if (type === 'listen') prompt = `<p class="tag">Listen · what does it mean?</p><div class="row center"><button class="play-lg" id="play">🔊 Play</button><button id="slow" aria-label="Play slowly">🐢 Slow</button></div>`;
     if (type === 'read') prompt = `<p class="tag">Read it · say it out loud, recall the meaning</p><div class="jp huge">${esc(written(v))}</div>${micWidget(v)}`;
     if (type === 'speak') prompt = `<p class="tag">Say it in Japanese</p><div class="meaning big">${esc(v.meaning)}</div>
       <div class="muted">Context: ${esc(v.exEn)}</div>${v.reg && v.reg !== 'any' ? `<div class="muted small">(${esc(v.reg)})</div>` : ''}${micWidget(v)}`;
@@ -311,14 +323,17 @@
         <div class="example"><div class="jp">${exHTML(v, furi)}</div><div class="muted">${esc(v.exEn)}</div></div>
         <div class="row center"><button id="play2">🔊 Word</button><button id="playex">🔊 Sentence</button></div>
         ${P.notes[v.id] ? `<p class="note">📝 ${esc(P.notes[v.id])}</p>` : ''}
-        <div class="grades">
+      </div>
+      <div class="actions">
+        <p class="tag" id="gradehint" hidden>How well did you know it?</p>
+        <div class="grades" id="grades" hidden>
           <button data-g="1" class="again">Again<small>${ivlLabel(c, 1)}</small></button>
           <button data-g="2">Hard<small>${ivlLabel(c, 2)}</small></button>
           <button data-g="3" class="good">Good<small>${ivlLabel(c, 3)}</small></button>
           <button data-g="4">Easy<small>${ivlLabel(c, 4)}</small></button>
         </div>
+        <button class="big primary" id="reveal">Show answer</button>
       </div>
-      <button class="big primary" id="reveal">Show answer</button>
       </main>`);
     wireQuit();
     const p = document.getElementById('play'); if (p) { p.onclick = () => speak(v.kana); document.getElementById('slow').onclick = () => speak(v.kana, true); speak(v.kana); }
@@ -326,6 +341,7 @@
     wireMic(v, s => { speechScore = s; });
     document.getElementById('reveal').onclick = () => {
       document.getElementById('answer').hidden = false; document.getElementById('reveal').hidden = true;
+      document.getElementById('grades').hidden = false; document.getElementById('gradehint').hidden = false;
       if (type !== 'listen' && P.settings.autoplay) speak(v.kana);
       if (speechScore != null) { // suggest a grade from the approximate speech score; the learner decides
         const g = speechScore >= 0.85 ? 3 : speechScore >= 0.6 ? 2 : 1;
@@ -347,8 +363,10 @@
     h(`<header><h1>Session done</h1></header><main>
       <p>${daily().reviews} reviews and ${daily().newItems} new items today.</p>
       <p class="muted">Reviews come back when you're about to forget them. Coming back tomorrow matters more than doing more today.</p>
-      <button class="big primary" id="home">Home</button></main>`);
+      <button class="big primary" id="home">Home</button>
+      ${nextNew(1).length ? '<button class="big" id="more">Learn the next 5</button>' : ''}</main>`);
     document.getElementById('home').onclick = screenHome;
+    const more = document.getElementById('more'); if (more) more.onclick = () => startSession(nextNew(5));
   }
 
   /* ---------- kana ---------- */
