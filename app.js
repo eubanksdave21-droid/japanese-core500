@@ -68,7 +68,11 @@
   function audioToast(msg, detail) { if (audioWarned) return; audioWarned = true; toast(msg, detail); }
   // Mobile browsers are fussy: cancel() right before speak() can swallow the new utterance (iOS Safari),
   // utterances can be garbage-collected before they play (Chrome Android), and the engine can get stuck paused.
+  // Never let an audio failure stop the screen from working: every screen calls speak() before wiring its buttons.
   function speak(text, slow) {
+    try { speakUnsafe(text, slow); } catch (e) { ttsStatus = 'error: ' + (e && e.message); audioToast("Audio didn't play.", voiceHelp()); }
+  }
+  function speakUnsafe(text, slow) {
     if (!('speechSynthesis' in window)) { ttsStatus = 'not supported'; return audioToast('This browser has no speech output.'); }
     const synth = window.speechSynthesis;
     if (!jaVoice) pickVoice();
