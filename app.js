@@ -177,6 +177,7 @@
     for (const k of ['listen', 'read', 'speak']) {
       const c = newCard();
       if (alreadyKnown) { c.reps = 2; c.ivl = 7; c.due = Date.now() + (3 + Math.random() * 7) * DAY; }
+      else if (k !== 'speak') c.due = endOfToday() + 1; // first shown tomorrow, so today isn't the same item three times
       P.cards[v.id + ':' + k] = c;
     }
   }
@@ -223,7 +224,7 @@
       <section class="card">
         <h2>The path</h2>
         <div class="bar"><i style="width:${(learned / CORE.length * 100).toFixed(1)}%"></i></div>
-        <p>${learned} of ${CORE.length} introduced · ${matureCount()} solid (21+ day interval)</p>
+        <p>${learned} of ${CORE.length} introduced (${CORE.filter(v => P.introduced[v.id] && v.type === 'phrase').length} phrases, ${CORE.filter(v => P.introduced[v.id] && v.type !== 'phrase').length} words) · ${matureCount()} solid (21+ day interval)</p>
         ${next ? `<p class="muted small">Next up #${next.step}: ${esc(written(next))} (${esc(next.meaning)}) · ${esc(next.theme)}</p>` : ''}
         <button id="browse">See the whole path</button>
       </section>
@@ -248,12 +249,12 @@
   function startSession(newItems) {
     S = { queue: [], done: 0, again: 0, total: 0 }; audioWarned = false;
     const due = dueCards(200);
-    // Reviews first, then each new item: intro screen followed later by its cards.
+    // Anki style: reviews first, then each new item as one flip card. Like Anki's "bury siblings",
+    // a new item gets only one more card today (Say it, after a short gap); Listen and Read start tomorrow.
     S.queue = due.map(id => ({ kind: 'card', id }));
-    const newCards = [];
-    newItems.forEach(v => { S.queue.push({ kind: 'intro', id: v.id }); newCards.push({ kind: 'card', id: v.id + ':listen' }, { kind: 'card', id: v.id + ':read' }, { kind: 'card', id: v.id + ':speak' }); });
-    // spread the new items' cards after the intros, in shuffled order, so recall is tested after a short gap
-    S.queue = S.queue.concat(shuffle(newCards));
+    const later = [];
+    newItems.forEach(v => { S.queue.push({ kind: 'intro', id: v.id }); later.push({ kind: 'card', id: v.id + ':speak' }); });
+    S.queue = S.queue.concat(shuffle(later));
     S.total = S.queue.length;
     nextStep();
   }
@@ -272,27 +273,38 @@
   const topBar = () => `<header><button class="link" id="quit">✕ End</button>${progressBar()}</header>`;
   function wireQuit() { document.getElementById('quit').onclick = () => { save(); screenHome(); }; }
 
+  // A new item is shown as a flashcard: Japanese and audio on the front, meaning and context on the back.
   function screenIntro(v) {
-    const furi = P.settings.furigana, romaji = showRomaji();
+    const furi = P.settings.furigana, romaji = showRomaji(), kind = v.type === 'phrase' ? 'phrase' : 'word';
     const img = 'https://www.google.com/search?tbm=isch&q=' + encodeURIComponent(written(v).replace(/[〜~]/g, ''));
     h(`${topBar()}<main>
-      <p class="tag">New · #${v.step} · ${esc(v.theme)}${v.type === 'phrase' ? ' · phrase' : ''}${v.reg && v.reg !== 'any' ? ' · ' + esc(v.reg) : ''}</p>
+      <p class="tag"><span class="new">New ${kind}</span> · #${v.step} · ${esc(v.theme)}${v.reg && v.reg !== 'any' ? ' · ' + esc(v.reg) : ''}</p>
       <div class="jp huge">${wordHTML(v, furi)}</div>
       ${v.kanji ? `<div class="jp sub">${esc(v.kana)}</div>` : ''}
-      ${romaji ? `<div class="romaji">${esc(v.romaji)}</div>` : ''}
-      <div class="meaning">${esc(v.meaning)}</div>
       <div class="row center"><button id="play">🔊 Play</button><button id="slow" aria-label="Play slowly">🐢 Slow</button></div>
-      <div class="example"><div class="jp">${exHTML(v, furi)}</div><div class="muted">${esc(v.exEn)}</div>
-        <div class="row center"><button id="playex">🔊 Sentence</button></div></div>
-      ${micWidget(v)}
-      <details class="mine"><summary>Make it yours</summary>
-        <p class="muted small">Fluent Forever tip: tie the word to your own memory or a picture, not to English.</p>
-        <textarea id="note" placeholder="A personal memory, a place, a picture you imagine...">${esc(P.notes[v.id] || '')}</textarea>
-        <a href="${img}" target="_blank" rel="noopener">Look at Japanese image results for ${esc(written(v))}</a>
-      </details>
-      ${v.ep ? `<p class="muted small">Japanese Made Easy podcast: ${esc(v.ep)}</p>` : ''}
-      <div class="actions"><button class="big primary" id="gotit">Got it, next</button>
-      <button class="link" id="known">I already know this one</button></div>
+      <p class="muted small center" id="fronthint">Listen, say it out loud, then guess what it means.</p>
+      <div id="answer" hidden>
+        <hr>
+        ${romaji ? `<div class="romaji">${esc(v.romaji)}</div>` : ''}
+        <div class="meaning">${esc(v.meaning)}</div>
+        <div class="example"><div class="jp">${exHTML(v, furi)}</div><div class="muted">${esc(v.exEn)}</div>
+          <div class="row center"><button id="playex">🔊 Sentence</button></div></div>
+        ${micWidget(v)}
+        <details class="mine"><summary>Make it yours</summary>
+          <p class="muted small">Fluent Forever tip: tie it to your own memory or a picture, not to English.</p>
+          <textarea id="note" placeholder="A personal memory, a place, a picture you imagine...">${esc(P.notes[v.id] || '')}</textarea>
+          <a href="${img}" target="_blank" rel="noopener">Look at Japanese image results for ${esc(written(v))}</a>
+        </details>
+        ${v.ep ? `<p class="muted small">Japanese Made Easy podcast: ${esc(v.ep)}</p>` : ''}
+      </div>
+      <div class="actions">
+        <div class="grades three" id="grades" hidden>
+          <button data-n="again" class="again">Again<small>show soon</small></button>
+          <button data-n="good" class="good">Got it<small>quiz me later</small></button>
+          <button data-n="known">Know it<small>skip ahead</small></button>
+        </div>
+        <button class="big primary" id="reveal">Show answer</button>
+      </div>
       </main>`);
     wireQuit();
     document.getElementById('play').onclick = () => speak(v.kana);
@@ -300,13 +312,22 @@
     document.getElementById('playex').onclick = () => speak(v.ex);
     wireMic(v);
     if (P.settings.autoplay) speak(v.kana);
-    const keepNote = () => { const t = document.getElementById('note').value.trim(); if (t) P.notes[v.id] = t; else delete P.notes[v.id]; };
-    document.getElementById('gotit').onclick = () => { keepNote(); introduce(v); daily().newItems++; save(); nextStep(); };
-    document.getElementById('known').onclick = () => {
-      keepNote(); introduce(v, true); daily().newItems++;
-      S.queue = S.queue.filter(s => !(s.kind === 'card' && s.id.startsWith(v.id + ':')));
-      save(); nextStep();
+    document.getElementById('reveal').onclick = () => {
+      document.getElementById('answer').hidden = false; document.getElementById('grades').hidden = false;
+      document.getElementById('reveal').hidden = true; document.getElementById('fronthint').hidden = true;
     };
+    const keepNote = () => { const t = document.getElementById('note').value.trim(); if (t) P.notes[v.id] = t; else delete P.notes[v.id]; };
+    on('#grades button', 'click', e => {
+      const n = e.currentTarget.dataset.n; keepNote();
+      if (n === 'again') { // not learned yet: see the same new card again after a few others
+        S.queue.splice(Math.min(S.queue.length, 3), 0, { kind: 'intro', id: v.id }); S.total++; save(); return nextStep();
+      }
+      introduce(v, n === 'known'); daily().newItems++;
+      const sid = v.id + ':speak';
+      if (n === 'known') S.queue = S.queue.filter(s => !(s.kind === 'card' && s.id.startsWith(v.id + ':')));
+      else if (!S.queue.some(s => s.id === sid)) { S.queue.push({ kind: 'card', id: sid }); S.total++; }
+      save(); nextStep();
+    });
   }
 
   function reviewCard(v, type, cid) {

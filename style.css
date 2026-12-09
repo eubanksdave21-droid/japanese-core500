@@ -64,3 +64,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 #toast { top:calc(3.6rem + env(safe-area-inset-top)); bottom:auto; padding:.55rem .9rem; cursor:pointer; } #toast.show { pointer-events:auto; }
 #toast small { display:block; opacity:.7; margin-top:.3rem; }
 .grades[hidden], [hidden] { display:none !important; }
+/* new-item flashcard */
+.grades.three { grid-template-columns:repeat(3,1fr); }
+.tag .new { color:var(--acc); font-weight:600; }
+.center { text-align:center; }
