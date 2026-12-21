@@ -13,9 +13,10 @@ window.JT_PLAN = {
   // How many times each new item's example sentence is heard and said.
   sentencePasses: 1,
   // What happens each time the same conversation comes back. The last entry repeats from then on.
-  // listen: hear it all. repeat: say your lines after the audio. answer: hear the other person, say your line from memory.
+  // listen: hear it all. repeat: say your lines after the audio. hint: hear the other person, say your line from its first few sounds.
+  // answer: the same, from memory. The first time has three spoken runs, each with less help.
   conversationRuns: [
-    { rounds: ['listen', 'repeat', 'answer'], hidePartnerText: false },
+    { rounds: ['listen', 'repeat', 'hint', 'answer'], hidePartnerText: false },
     { rounds: ['listen', 'answer'], hidePartnerText: false },
     { rounds: ['answer'], hidePartnerText: true },
   ],
@@ -23,4 +24,10 @@ window.JT_PLAN = {
   conversationGaps: [2, 5, 14, 30],
   // If more than this share of your lines needed another try, the conversation comes back tomorrow with the same help.
   conversationRetryAbove: 0.5,
+  // After any miss, before the missed item comes back: hear it, say it with the audio, say it alone. Empty list = skip.
+  missRoutine: ['hear', 'together', 'alone'],
+  // How the last lesson's first tries set today's number of new items. The 70% and 90% marks are Direct Instruction's
+  // placement standard (NIFDI); the shares are our own judgement. One low mark halves new items, two pause them for a day.
+  // A mark counts only after minTries first tries.
+  pace: { newAtLeast: 0.7, reviewAtLeast: 0.9, minTries: 5, oneLow: 0.5, bothLow: 0 },
 };

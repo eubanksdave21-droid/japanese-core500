@@ -212,6 +212,22 @@
     return Object.entries(P.cards).filter(([, c]) => c.due <= end).sort((a, b) => a[1].due - b[1].due).slice(0, limit || 9999).map(([id]) => id);
   }
   const learnedCount = () => CORE.filter(v => P.introduced[v.id]).length;
+  // First tries only, kept apart for today's new items (n) and older ones (r): [right, tried]. Retries never count.
+  function recordTry(kind, ok) {
+    const a = daily().acc = daily().acc || { n: [0, 0], r: [0, 0] };
+    a[kind][1]++; if (ok) a[kind][0]++;
+  }
+  // The last lesson day's first-try accuracy sets today's share of new items: one low mark or two, see PLAN.pace.
+  function newItemPace() {
+    const time = k => { const [y, m, d] = k.split('-'); return +new Date(y, m - 1, d); };
+    const last = Object.keys(P.daily).filter(k => k !== today() && P.daily[k].acc).sort((a, b) => time(b) - time(a))[0];
+    if (!last) return { share: 1, low: [] };
+    const acc = P.daily[last].acc, below = (t, min) => t[1] >= PLAN.pace.minTries && t[0] / t[1] < min;
+    const low = [below(acc.n, PLAN.pace.newAtLeast) && 'n', below(acc.r, PLAN.pace.reviewAtLeast) && 'r'].filter(Boolean);
+    return { share: [1, PLAN.pace.oneLow, PLAN.pace.bothLow][low.length], low, acc };
+  }
+  const paceNote = p => 'Last lesson, first try: ' + p.low.map(k => `${p.acc[k][0]} of ${p.acc[k][1]} ${k === 'n' ? 'recalls of new items' : 'reviews'} right`).join(' and ')
+    + (p.share ? '. Fewer new items today so they stick.' : '. No new items today, so the ones you have can stick.');
   const matureCount = () => CORE.filter(v => { const c = P.cards[v.id + ':speak']; return c && c.ivl >= 21; }).length;
 
   /* ---------- screens ---------- */
@@ -232,8 +248,8 @@
 
   function screenHome() {
     const due = dueCards().length, saved = savedLesson(), scene = saved ? null : todaysScene();
-    const room = Math.min(1, Math.max(0, 2 - due / PLAN.reviewCap)); // fewer new items while reviews are piled up
-    const newLeft = Math.round(Math.max(0, P.settings.newPerDay - daily().newItems) * room), nextItems = pickNew(newLeft, scene);
+    const room = Math.min(1, Math.max(0, 2 - due / PLAN.reviewCap)), pace = newItemPace(); // fewer new items while reviews are piled up, or after a shaky lesson
+    const newLeft = Math.max(0, Math.round(P.settings.newPerDay * Math.min(room, pace.share)) - daily().newItems), nextItems = pickNew(newLeft, scene);
     const learned = learnedCount(), next = nextNew(1)[0], reviews = Math.min(due, PLAN.reviewCap);
     const kanaH = hiraLearned(), kanaK = P.kanaRows.filter(r => r[0] === 'K').length;
     const steps = { reviews: reviews && `${reviews} review${reviews === 1 ? '' : 's'}`, new: nextItems.length && `${nextItems.length} new words and phrases`, quick: 0,
@@ -247,6 +263,7 @@
         ${saved ? `<p>You stopped partway: ${saved.total - saved.queue.length} of ${saved.total} done.</p><button class="big primary" id="resume">Continue lesson</button>`
           : plan.length ? `<ol class="plan">${plan.map(k => `<li>${esc(steps[k])}</li>`).join('')}</ol>
             ${due > reviews ? `<p class="muted small">${due - reviews} more reviews will wait here for after the lesson.${room < 1 ? ' New items are reduced until the pile shrinks.' : ''}</p>` : ''}
+            ${pace.share < 1 ? `<p class="muted small">${paceNote(pace)}</p>` : ''}
             <button class="big primary" id="go">${started ? 'Keep going' : 'Start lesson'}</button>`
           : next ? `<p class="muted small">You've finished today's lesson. Stopping here is fine; you can also keep going.</p>
             <button class="big primary" id="more">Learn the next 5</button>`
@@ -323,6 +340,7 @@
     S.cur = step;
     if (S.main) { P.lesson = { day: today(), state: Object.assign({}, S, { queue: [step].concat(S.queue), cur: null }) }; save(); }
     if (step.scene) return sceneStep(step);
+    if (step.kind === 'fix') return fixItem(step);
     if (step.kind === 'sentence') return sentenceStep(BY_ID[step.id]);
     if (step.kind === 'quick') return quickStep(BY_ID[step.id], step);
     if (step.kind === 'intro') return screenIntro(BY_ID[step.id]);
@@ -438,9 +456,11 @@
     on('.grades button', 'click', e => finishCard(cid, +e.currentTarget.dataset.g));
   }
   function finishCard(cid, g) {
+    const kana = cid.startsWith('k:'), last = P.cards[cid].last;
+    if (!kana && !(last && new Date(last).toDateString() === new Date().toDateString())) recordTry(S.cur && S.cur.sec === 'recall' ? 'n' : 'r', g > 1);
     grade(P.cards[cid], g);
     daily().reviews++; S.done++;
-    if (g === 1) { S.again++; requeue({ kind: 'card', id: cid, sec: S.cur && S.cur.sec }, 4); }
+    if (g === 1) { S.again++; requeue({ kind: 'card', id: cid, sec: S.cur && S.cur.sec }, 4); if (!kana) fixNext({ id: cid.split(':')[0] }); }
     save(); nextStep();
   }
   function screenDone() {
@@ -451,9 +471,36 @@
       <p>Today: ${daily().newItems} new items, ${daily().reviews} cards${daily().scene ? ', 1 conversation' : ''}.</p>
       <p class="muted">Everything comes back when you're about to forget it. Coming back tomorrow matters more than doing more today.</p>
       <button class="big primary" id="home">Home</button>
-      ${main && !left && nextNew(1).length ? '<button class="big" id="more">Learn the next 5</button>' : ''}</main>`);
+      ${main && !left && newItemPace().share === 1 && nextNew(1).length ? '<button class="big" id="more">Learn the next 5</button>' : ''}</main>`);
     document.getElementById('home').onclick = screenHome;
     const more = document.getElementById('more'); if (more) more.onclick = () => startLesson(nextNew(5), null);
+  }
+
+  /* ---------- after a miss: hear it, say it together, say it alone. The missed step itself comes back a few steps later ---------- */
+  function fixNext(what) { // queued as a step, so pausing here and continuing later doesn't repeat the missed one
+    if (!PLAN.missRoutine.length) return;
+    S.queue.unshift(Object.assign({ kind: 'fix', sec: S.cur && S.cur.sec }, what)); S.total++;
+  }
+  function fixItem(step) {
+    const v = BY_ID[step.id];
+    fixScreen({ html: `<div class="jp huge">${wordHTML(v, P.settings.furigana)}</div>`, romaji: v.romaji, en: v.meaning, target: v, play: slow => speak(v.kana, slow) });
+  }
+  const FIX = {
+    hear: ['Listen first. No need to speak yet.', 'Next: say it together'],
+    together: ['Say it along with the audio.', 'Next: say it alone'],
+    alone: ['Now say it on your own, from memory.', 'Done'],
+  };
+  function fixScreen(x, i = 0) {
+    const name = PLAN.missRoutine[i], alone = name === 'alone', last = i === PLAN.missRoutine.length - 1;
+    h(`${topBar()}<main><p class="tag">Fix it · ${i + 1} of ${PLAN.missRoutine.length}</p><p class="center">${FIX[name][0]}</p>
+      ${alone ? '' : x.html + (showRomaji() ? `<div class="romaji">${esc(x.romaji)}</div>` : '')}
+      <div class="meaning${alone ? ' big' : ''}">${esc(x.en)}</div>
+      ${alone ? micWidget() : '<div class="row center"><button class="play-lg" id="play">🔊 Play</button><button id="slow" aria-label="Play slowly">🐢 Slow</button></div>'}
+      <div class="actions"><button class="big primary" id="next">${last ? 'Done' : FIX[name][1]}</button></div></main>`);
+    wireQuit();
+    if (alone) wireMic(x.target);
+    else { document.getElementById('play').onclick = () => x.play(); document.getElementById('slow').onclick = () => x.play(true); x.play(); }
+    document.getElementById('next').onclick = () => { stopAudio(); if (last) nextStep(); else fixScreen(x, i + 1); };
   }
 
   /* ---------- quick recall of a new item: English to Japanese, not graded into the schedule ---------- */
@@ -468,10 +515,13 @@
         <div class="grades two" id="grades" hidden><button data-ok="0" class="again">Missed it<small>try again soon</small></button><button data-ok="1" class="good">Said it<small>next</small></button></div>
         <button class="big primary" id="reveal">Show answer</button>
       </div></main>`);
-    wireQuit(); wireSaidIt(v, () => speak(v.kana), () => speak(v.kana, true), () => requeue(Object.assign({}, step), 3));
+    wireQuit(); wireSaidIt(v, () => speak(v.kana), () => speak(v.kana, true), ok => {
+      if (!step.retry) recordTry('n', ok);
+      if (!ok) { requeue(Object.assign({}, step, { retry: true }), 3); fixNext({ id: v.id }); }
+    });
   }
   // Shared by quick recall and conversation answers: reveal, suggest from the speech check, then Missed it / Said it.
-  function wireSaidIt(target, play, slow, onMiss, onReveal) {
+  function wireSaidIt(target, play, slow, onResult, onReveal) {
     let score = null;
     wireMic(target, x => { score = x; });
     document.getElementById('play').onclick = play;
@@ -482,7 +532,7 @@
       if (score != null) $app.querySelector(`[data-ok="${score >= 0.6 ? 1 : 0}"]`).classList.add('suggest');
       if (P.settings.autoplay) play();
     };
-    on('#grades button', 'click', e => { if (e.currentTarget.dataset.ok === '0') onMiss(); nextStep(); });
+    on('#grades button', 'click', e => { onResult(e.currentTarget.dataset.ok === '1'); save(); nextStep(); });
   }
 
   /* ---------- a new item in its sentence ---------- */
@@ -523,7 +573,7 @@
   function sceneStep(step) {
     const scene = SCENE_BY_ID[step.scene]; stopAudio();
     if (!scene) return nextStep();
-    ({ listen: sceneListen, repeat: sceneRepeat, answer: sceneAnswer, finish: sceneFinish })[step.kind](scene, step);
+    ({ listen: sceneListen, repeat: sceneRepeat, hint: sceneAnswer, answer: sceneAnswer, fix: sceneFix, finish: sceneFinish })[step.kind](scene, step);
   }
   const say = (l, slow) => speak(l.jp, slow, l.who === 'P' ? PARTNER : null);
   const lineJP = l => `<span class="jp">${rubyHTML(l.ruby, P.settings.furigana)}</span>`;
@@ -566,12 +616,18 @@
     wireMic({ kana: l.kana, kanji: l.jp });
     if (P.settings.autoplay) say(l);
   }
+  function sceneFix(scene, step) {
+    const l = scene.lines[step.line];
+    fixScreen({ html: `<div class="line">${lineJP(l)}</div>`, romaji: l.romaji, en: l.en, target: { kana: l.kana, kanji: l.jp }, play: slow => say(l, slow) });
+  }
+  const lineHint = l => l.kana.slice(0, Math.ceil(l.kana.length / 3)) + '…';
+  // Used for two rounds: 'hint' shows how your line starts, 'answer' shows only its meaning.
   function sceneAnswer(scene, step) {
     const l = scene.lines[step.line], before = scene.lines[step.line - 1];
     const partner = before && before.who === 'P' ? before : null;
     h(`${topBar()}<main>${sceneHead(scene, partner ? 'Listen and answer in Japanese.' : 'You speak first.')}
       ${partner ? `<div class="chat"><button class="bubble" id="partner"><small>Them · tap to hear again</small>${step.hide ? '<span id="ptext" class="muted">🔊 Listen only</span>' : lineJP(partner)}</button></div>` : ''}
-      <div class="cue"><small>Your answer means</small><div>${esc(l.en)}</div></div>
+      <div class="cue"><small>Your answer means</small><div>${esc(l.en)}</div>${step.kind === 'hint' ? `<small>It starts</small><div class="jp">${esc(lineHint(l))}</div>` : ''}</div>
       ${micWidget()}
       <div id="answer" hidden><hr><div class="line">${lineJP(l)}</div>${showRomaji() ? `<div class="romaji">${esc(l.romaji)}</div>` : ''}
         <div class="row center"><button id="play">🔊 Play</button><button id="slow" aria-label="Play slowly">🐢 Slow</button></div>
@@ -582,9 +638,11 @@
       </div></main>`);
     wireQuit();
     if (partner) { document.getElementById('partner').onclick = () => say(partner); say(partner); }
-    wireSaidIt({ kana: l.kana, kanji: l.jp }, () => say(l), () => say(l, true), () => { // comes back after the other lines, until it is said
-      if (!S.missed.includes(step.line)) S.missed.push(step.line);
-      S.queue.splice(S.queue.findIndex(x => x.kind === 'finish'), 0, Object.assign({}, step)); S.total++;
+    wireSaidIt({ kana: l.kana, kanji: l.jp }, () => say(l), () => say(l, true), ok => { // a missed line comes back at the end of its round, until it is said
+      if (ok) return;
+      if (step.kind === 'answer' && !S.missed.includes(step.line)) S.missed.push(step.line); // only the from-memory round decides when it returns
+      S.queue.splice(S.queue.findIndex(x => x.kind !== step.kind), 0, Object.assign({}, step)); S.total++;
+      fixNext({ scene: scene.id, line: step.line });
     }, () => { const pt = document.getElementById('ptext'); if (pt) pt.outerHTML = lineJP(partner); });
   }
   function sceneFinish(scene) {
