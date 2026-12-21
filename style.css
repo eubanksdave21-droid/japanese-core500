@@ -1,4 +1,4 @@
-:root { --bg:#f7f5f0; --fg:#1f2937; --mut:#6b7280; --card:#fff; --acc:#b42318; --good:#15803d; --ok:#b45309; --line:#e5e1d8; }
+:root { --bg:#f7f5f0; --fg:#1f2937; --mut:#5f6672; --card:#fff; --acc:#b42318; --good:#15803d; --ok:#b45309; --line:#e5e1d8; }
 @media (prefers-color-scheme: dark) { :root { --bg:#111418; --fg:#e8e6e1; --mut:#9aa0a6; --card:#1b1f24; --line:#2c3138; --acc:#f87171; --good:#4ade80; --ok:#fbbf24; } }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:17px/1.5 -apple-system, system-ui, "Segoe UI", Roboto, "Hiragino Sans", "Noto Sans JP", sans-serif; -webkit-text-size-adjust:100%; }
@@ -53,3 +53,32 @@ details.mine { margin:1rem 0; } details.mine textarea { width:100%; min-height:4
 hr { border:none; border-top:1px solid var(--line); margin:1rem 0; }
 #toast { position:fixed; left:1rem; right:1rem; bottom:calc(1rem + env(safe-area-inset-bottom)); background:var(--fg); color:var(--bg); padding:.8rem 1rem; border-radius:12px; font-size:.9rem; opacity:0; pointer-events:none; transition:opacity .2s; z-index:9; }
 #toast.show { opacity:1; }
+/* v1.1 polish: sticky one-hand actions, clearer focus, larger tap targets */
+.actions { position:sticky; bottom:0; background:linear-gradient(to bottom, transparent, var(--bg) .8rem); padding:.8rem 0 calc(.4rem + env(safe-area-inset-bottom)); margin-top:.5rem; z-index:1; }
+.actions .big { margin:.3rem 0; }
+.actions .link { display:block; margin:0 auto; }
+button.link { min-height:44px; }
+button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline:3px solid var(--ok); outline-offset:2px; }
+.play-lg { padding:.9rem 2rem; font-size:1.15rem; }
+.grades button { min-height:56px; }
+#toast { top:calc(3.6rem + env(safe-area-inset-top)); bottom:auto; padding:.55rem .9rem; cursor:pointer; } #toast.show { pointer-events:auto; }
+#toast small { display:block; opacity:.7; margin-top:.3rem; }
+.grades[hidden], [hidden] { display:none !important; }
+/* new-item flashcard */
+.grades.three { grid-template-columns:repeat(3,1fr); }
+.tag .new { color:var(--acc); font-weight:600; }
+.center { text-align:center; }
+/* daily lesson and conversations */
+.plan { margin:.4rem 0; padding-left:1.4rem; } .plan li { margin:.2rem 0; }
+.sec { color:var(--mut); font-size:.8rem; white-space:nowrap; }
+.chat { display:flex; flex-direction:column; gap:.5rem; margin:.8rem 0; }
+.bubble { align-self:flex-start; max-width:88%; text-align:left; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:.5rem .8rem; }
+.bubble.me { align-self:flex-end; border-color:var(--mut); }
+.bubble small, .cue small, .scene small { display:block; color:var(--mut); font-size:.75rem; }
+.bubble .jp { font-size:1.15rem; line-height:1.9; } .bubble .en { display:block; color:var(--mut); font-size:.85rem; }
+.bubble.on { outline:3px solid var(--ok); }
+.line { text-align:center; font-size:1.6rem; line-height:2; margin:.6rem 0; }
+.cue { text-align:center; margin:1.2rem 0; font-size:1.3rem; }
+.grades.two { grid-template-columns:repeat(2,1fr); }
+button.scene { text-align:left; padding:.7rem .9rem; }
+.line, .bubble .jp, .example .jp { text-wrap:balance; }
