@@ -1,6 +1,6 @@
 // Build data.js for the app from the core-500 CSV, adding furigana via kuromoji.
-const fs = require('fs'), path = require('path');
-const kuromoji = require('/home/user/build/node_modules/kuromoji');
+const fs = require('fs');
+const { load, rubyPair, hasKanji } = require('./furigana.js');
 const [csvPath, outPath] = process.argv.slice(2);
 
 function parseCSV(text) {
@@ -16,41 +16,17 @@ function parseCSV(text) {
   if (f || row.length) { row.push(f); rows.push(row); }
   return rows;
 }
-const kata2hira = s => s.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
-const hasKanji = s => /[㐀-鿿々]/.test(s);
-const isKana = c => /[\u3041-\u309f\u30a0-\u30ff\u301c]/.test(c);
-// split a surface/reading pair into ruby segments, trimming shared kana at the ends
-function rubyPair(surface, reading) {
-  if (!hasKanji(surface) || !reading) return [[surface, null]];
-  let s = surface, r = reading, pre = '', suf = '';
-  while (s.length && r.length && isKana(s[0]) && kata2hira(s[0]) === r[0]) { pre += s[0]; s = s.slice(1); r = r.slice(1); }
-  while (s.length && r.length && isKana(s[s.length-1]) && kata2hira(s[s.length-1]) === r[r.length-1]) { suf = s[s.length-1] + suf; s = s.slice(0, -1); r = r.slice(0, -1); }
-  const out = [];
-  if (pre) out.push([pre, null]);
-  out.push([s, r || null]);
-  if (suf) out.push([suf, null]);
-  return out;
-}
-
-kuromoji.builder({ dicPath: '/home/user/build/node_modules/kuromoji/dict' }).build((err, tk) => {
-  if (err) throw err;
+load().then(ja => {
   const rows = parseCSV(fs.readFileSync(csvPath, 'utf8').replace(/^﻿/, ''));
   const head = rows.shift();
   const H = n => head.indexOf(n);
-  const dict = {};
+  const dict = { 分: 'ふん', 個: 'こ', 歳: 'さい', 時半: 'じはん' };
   const items = rows.filter(r => r.length > 5 && r[H('Priority')]).map(r => {
     const g = n => (r[H(n)] || '').trim();
     const kana = g('Kana'), kanji = g('Kanji (as normally written)'), ex = g('Example (Japanese)');
     if (kanji && hasKanji(kanji)) dict[kanji] = kana;
-    const exRuby = [];
-    for (const t of tk.tokenize(ex)) {
-      const rd = t.reading && t.reading !== '*' ? kata2hira(t.reading) : null;
-      if (hasKanji(t.surface_form) && rd) dict[t.surface_form] = dict[t.surface_form] || rd;
-      for (const seg of rubyPair(t.surface_form, rd)) {
-        const last = exRuby[exRuby.length - 1];
-        if (!seg[1] && last && !last[1]) last[0] += seg[0]; else exRuby.push(seg);
-      }
-    }
+    const toks = ja.tokens(ex), exRuby = ja.ruby(toks);
+    for (const t of toks) if (hasKanji(t.s) && t.r) dict[t.s] = dict[t.s] || t.r;
     return {
       p: +g('Priority'), set: g('Set') === 'Core 500' ? 'core' : 'reserve', type: g('Type') === 'Phrase' ? 'phrase' : 'word',
       theme: g('Theme'), kana, kanji, romaji: g('Romaji'), meaning: g('Meaning'),

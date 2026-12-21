@@ -68,3 +68,17 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .grades.three { grid-template-columns:repeat(3,1fr); }
 .tag .new { color:var(--acc); font-weight:600; }
 .center { text-align:center; }
+/* daily lesson and conversations */
+.plan { margin:.4rem 0; padding-left:1.4rem; } .plan li { margin:.2rem 0; }
+.sec { color:var(--mut); font-size:.8rem; white-space:nowrap; }
+.chat { display:flex; flex-direction:column; gap:.5rem; margin:.8rem 0; }
+.bubble { align-self:flex-start; max-width:88%; text-align:left; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:.5rem .8rem; }
+.bubble.me { align-self:flex-end; border-color:var(--mut); }
+.bubble small, .cue small, .scene small { display:block; color:var(--mut); font-size:.75rem; }
+.bubble .jp { font-size:1.15rem; line-height:1.9; } .bubble .en { display:block; color:var(--mut); font-size:.85rem; }
+.bubble.on { outline:3px solid var(--ok); }
+.line { text-align:center; font-size:1.6rem; line-height:2; margin:.6rem 0; }
+.cue { text-align:center; margin:1.2rem 0; font-size:1.3rem; }
+.grades.two { grid-template-columns:repeat(2,1fr); }
+button.scene { text-align:left; padding:.7rem .9rem; }
+.line, .bubble .jp, .example .jp { text-wrap:balance; }

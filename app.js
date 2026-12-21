@@ -2,7 +2,7 @@
    Progress is stored per person in this browser's localStorage. */
 (function () {
   'use strict';
-  const VOCAB = window.JT_VOCAB, READINGS = window.JT_READINGS, KANA = window.JT_KANA;
+  const VOCAB = window.JT_VOCAB, READINGS = window.JT_READINGS, KANA = window.JT_KANA, SCENES = window.JT_SCENES, PLAN = window.JT_PLAN;
   const BY_ID = Object.fromEntries(VOCAB.map(v => [v.id, v]));
   const CORE = VOCAB.filter(v => v.set === 'core');
   const DAY = 86400000, MIN = 60000;
@@ -16,11 +16,14 @@
   let profiles = LS.get('jt.profiles', []);
   let P = null, pid = null; // current profile data and id
   const defaults = () => ({
-    settings: { newPerDay: 8, romaji: 'auto', furigana: true, autoplay: true, rate: 0.9, includeReserve: false },
-    cards: {}, introduced: {}, notes: {}, kanaRows: [], daily: {}, created: Date.now(),
+    settings: { newPerDay: PLAN.newPerDay, romaji: 'auto', furigana: true, autoplay: true, rate: 0.9, includeReserve: false },
+    cards: {}, introduced: {}, scenes: {}, lesson: null, notes: {}, kanaRows: [], daily: {}, created: Date.now(),
   });
   function loadProfile(id) {
-    pid = id; P = Object.assign(defaults(), LS.get('jt.p.' + id, {}));
+    pid = id; const stored = LS.get('jt.p.' + id, {});
+    // Lessons got longer when conversations were added. 8 was the old default, so it moves to the new one, once.
+    if (stored.settings && !stored.scenes && stored.settings.newPerDay === 8) stored.settings.newPerDay = PLAN.newPerDay;
+    P = Object.assign(defaults(), stored);
     P.settings = Object.assign(defaults().settings, P.settings);
     LS.set('jt.last', id);
   }
@@ -69,23 +72,31 @@
   // Mobile browsers are fussy: cancel() right before speak() can swallow the new utterance (iOS Safari),
   // utterances can be garbage-collected before they play (Chrome Android), and the engine can get stuck paused.
   // Never let an audio failure stop the screen from working: every screen calls speak() before wiring its buttons.
-  function speak(text, slow) {
-    try { speakUnsafe(text, slow); } catch (e) { ttsStatus = 'error: ' + (e && e.message); audioToast("Audio didn't play.", voiceHelp()); }
+  function speak(text, slow, opts) {
+    try { speakUnsafe(text, slow, opts || {}); } catch (e) { ttsStatus = 'error: ' + (e && e.message); audioToast("Audio didn't play.", voiceHelp()); }
   }
-  function speakUnsafe(text, slow) {
+  function speakUnsafe(text, slow, opts) {
     if (!('speechSynthesis' in window)) { ttsStatus = 'not supported'; return audioToast('This browser has no speech output.'); }
     const synth = window.speechSynthesis;
     if (!jaVoice) pickVoice();
     const u = new SpeechSynthesisUtterance(text.replace(/[〜~]/g, ''));
     u.lang = 'ja-JP'; if (jaVoice) u.voice = jaVoice;
-    u.rate = slow ? 0.6 : P.settings.rate; u.volume = 1; u.pitch = 1;
+    u.rate = slow ? 0.6 : P.settings.rate; u.volume = 1; u.pitch = opts.pitch || 1;
+    if (opts.onEnd) u.onend = opts.onEnd;
     lastUtter = u; window._jtUtter = u; // keep a reference so it isn't garbage-collected
     let started = false;
     u.onstart = () => { started = true; ttsStatus = 'working'; };
     u.onerror = e => { if (e.error === 'interrupted' || e.error === 'canceled') return; ttsStatus = 'error: ' + e.error; audioToast('No audio (' + e.error + ').', voiceHelp()); };
-    const go = () => { synth.resume(); synth.speak(u); };
-    if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(go, 120); } else go();
+    const go = () => { if (lastUtter !== u) return; synth.resume(); synth.speak(u); };
+    if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(go, 120); } else if (Date.now() - stoppedAt < 120) setTimeout(go, 120); else go();
     setTimeout(() => { if (!started && lastUtter === u) { ttsStatus = 'no sound started'; audioToast("Audio didn't play.", voiceHelp()); } }, 2500);
+  }
+  // Stop anything playing or queued, including a conversation that is playing line by line (playToken).
+  let playToken = 0, stoppedAt = 0;
+  function stopAudio() {
+    playToken++; lastUtter = null;
+    const synth = window.speechSynthesis;
+    if (synth && (synth.speaking || synth.pending)) { synth.cancel(); stoppedAt = Date.now(); }
   }
   function voiceHelp() {
     if (/iPhone|iPad|iPod/.test(navigator.userAgent)) return 'On iPhone: turn off the silent switch and raise the volume. If still silent: Settings, Accessibility, Spoken Content, Voices, add a Japanese voice.';
@@ -96,8 +107,17 @@
   /* ---------- speech recognition + approximate grading ---------- */
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const readingKeys = Object.keys(READINGS).sort((a, b) => b.length - a.length);
+  // Speech recognition writes numbers as digits (2人, 3時); the lessons write them in kanji.
+  function kanjiNumber(d) {
+    let n = +d, out = ''; if (!n || n > 99999) return d;
+    for (const [v, k] of [[10000, '万'], [1000, '千'], [100, '百'], [10, '十'], [1, '']]) {
+      const q = Math.floor(n / v); n %= v;
+      if (q) out += (q === 1 && v > 1 && v < 10000 ? '' : '一二三四五六七八九'[q - 1]) + k;
+    }
+    return out;
+  }
   function norm(s) {
-    s = (s || '').normalize('NFKC').toLowerCase();
+    s = (s || '').normalize('NFKC').toLowerCase().replace(/\d+/g, kanjiNumber);
     for (const k of readingKeys) if (s.includes(k)) s = s.split(k).join(READINGS[k]);
     s = s.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
     return s.replace(/[\s、。，．,.!?！？「」『』…・〜~ー-]/g, '');
@@ -144,7 +164,7 @@
       b.disabled = true; b.textContent = '🎙 Listening...';
       listen(res => {
         b.disabled = false; b.textContent = '🎤 Try again';
-        const out = document.getElementById('heard');
+        const out = document.getElementById('heard'); if (!out || !b.isConnected) return; // moved on already
         if (res.error) {
           const msg = { 'not-allowed': 'Microphone permission was blocked. Allow it in your browser settings.', 'no-speech': "Didn't hear anything. Try again a little louder.", 'network': 'Speech check needs an internet connection.', unsupported: 'Not supported here.' }[res.error] || ('Speech check error: ' + res.error);
           out.innerHTML = `<span class="bad">${esc(msg)}</span>`; return;
@@ -211,19 +231,32 @@
   const profName = () => (profiles.find(p => p.id === pid) || {}).name || '';
 
   function screenHome() {
-    const due = dueCards().length, newLeft = Math.max(0, P.settings.newPerDay - daily().newItems);
-    const nextItems = nextNew(newLeft), learned = learnedCount();
-    const next = nextNew(1)[0];
+    const due = dueCards().length, saved = savedLesson(), scene = saved ? null : todaysScene();
+    const room = Math.min(1, Math.max(0, 2 - due / PLAN.reviewCap)); // fewer new items while reviews are piled up
+    const newLeft = Math.round(Math.max(0, P.settings.newPerDay - daily().newItems) * room), nextItems = pickNew(newLeft, scene);
+    const learned = learnedCount(), next = nextNew(1)[0], reviews = Math.min(due, PLAN.reviewCap);
     const kanaH = hiraLearned(), kanaK = P.kanaRows.filter(r => r[0] === 'K').length;
+    const steps = { reviews: reviews && `${reviews} review${reviews === 1 ? '' : 's'}`, new: nextItems.length && `${nextItems.length} new words and phrases`, quick: 0,
+      sentences: nextItems.length && 'Hear and say each one in a sentence', conversation: scene && `Conversation: ${scene.title}`, recall: nextItems.length && 'Say the new ones from memory' };
+    const plan = PLAN.order.filter(k => steps[k]);
+    const started = daily().reviews || daily().newItems || daily().scene;
     h(`<header><h1>${esc(profName())}</h1><button class="link" id="switch">Switch person</button></header>
       <main>
       <section class="card">
-        <h2>Today</h2>
-        <p><b>${due}</b> reviews due · <b>${nextItems.length}</b> new item${nextItems.length === 1 ? '' : 's'}</p>
-        ${due + nextItems.length ? `<button class="big primary" id="go">${due ? 'Start session' : 'Start lesson'}</button>`
-          : next ? `<p class="muted small">You've finished today's ${P.settings.newPerDay} new items and all reviews. Stopping here is fine; you can also keep going.</p>
+        <h2>Today's lesson</h2>
+        ${saved ? `<p>You stopped partway: ${saved.total - saved.queue.length} of ${saved.total} done.</p><button class="big primary" id="resume">Continue lesson</button>`
+          : plan.length ? `<ol class="plan">${plan.map(k => `<li>${esc(steps[k])}</li>`).join('')}</ol>
+            ${due > reviews ? `<p class="muted small">${due - reviews} more reviews will wait here for after the lesson.${room < 1 ? ' New items are reduced until the pile shrinks.' : ''}</p>` : ''}
+            <button class="big primary" id="go">${started ? 'Keep going' : 'Start lesson'}</button>`
+          : next ? `<p class="muted small">You've finished today's lesson. Stopping here is fine; you can also keep going.</p>
             <button class="big primary" id="more">Learn the next 5</button>`
-          : '<p>Every item on the path is introduced. Reviews will come back as they fall due.</p>'}
+          : '<p>Every item on the path is introduced. Reviews and conversations will come back as they fall due.</p>'}
+      </section>
+      <section class="card">
+        <h2>Conversations</h2>
+        <p>${SCENES.filter(x => P.scenes[x.id]).length} of ${SCENES.length} practiced</p>
+        <p class="muted small">One a day, built from Core 500 words. Each comes back later with less help.</p>
+        <button id="scenes">Practice any conversation</button>
       </section>
       <section class="card">
         <h2>The path</h2>
@@ -241,30 +274,57 @@
       <nav class="row"><button id="settings">Settings</button></nav>
       </main>`);
     document.getElementById('switch').onclick = () => { if (window.speechSynthesis) speechSynthesis.cancel(); screenProfiles(); };
-    const go = document.getElementById('go'); if (go) go.onclick = () => startSession(nextItems);
-    const more = document.getElementById('more'); if (more) more.onclick = () => startSession(nextNew(5));
+    const go = document.getElementById('go'); if (go) go.onclick = () => startLesson(nextItems, scene);
+    const resume = document.getElementById('resume'); if (resume) resume.onclick = () => { S = P.lesson.state; audioWarned = false; nextStep(); };
+    document.getElementById('scenes').onclick = screenScenes;
+    const more = document.getElementById('more'); if (more) more.onclick = () => startLesson(nextNew(5), null);
     document.getElementById('browse').onclick = screenBrowse;
     document.getElementById('kana').onclick = screenKana;
     document.getElementById('settings').onclick = screenSettings;
   }
 
   /* ---------- session ---------- */
+  // S.queue holds the steps left; each step carries its section (sec). S.main marks the daily lesson, which is saved after
+  // every step so it can be continued later the same day.
   let S = null;
-  function startSession(newItems) {
-    S = { queue: [], done: 0, again: 0, total: 0 }; audioWarned = false;
-    const due = dueCards(200);
-    // Anki style: reviews first, then each new item as one flip card. Like Anki's "bury siblings",
-    // a new item gets only one more card today (Say it, after a short gap); Listen and Read start tomorrow.
-    S.queue = due.map(id => ({ kind: 'card', id }));
-    const later = [];
-    newItems.forEach(v => { S.queue.push({ kind: 'intro', id: v.id }); later.push({ kind: 'card', id: v.id + ':speak' }); });
-    S.queue = S.queue.concat(shuffle(later));
-    S.total = S.queue.length;
+  const SECTIONS = { reviews: 'Reviews', new: 'New', quick: 'Quick recall', sentences: 'In a sentence', conversation: 'Conversation', recall: 'From memory' };
+  const makeSession = (queue, main) => ({ queue, total: queue.length, done: 0, again: 0, missed: [], main: !!main });
+  function savedLesson() {
+    const l = P.lesson; return l && l.day === today() && l.state && l.state.queue.length ? l.state : null;
+  }
+  // Up to a share of the new items comes from today's conversation; the rest is strictly by frequency.
+  function pickNew(n, scene) {
+    const allowed = new Set(nextNew(VOCAB.length).map(v => v.id));
+    const fromScene = scene ? scene.items.filter(id => allowed.has(id)).slice(0, Math.floor(n * PLAN.fromConversation)).map(id => BY_ID[id]) : [];
+    return fromScene.concat(nextNew(VOCAB.length).filter(v => !fromScene.includes(v)).slice(0, n - fromScene.length)).sort((a, b) => a.step - b.step);
+  }
+  function startLesson(newItems, scene) {
+    const steps = {
+      reviews: dueCards(PLAN.reviewCap).map(id => ({ kind: 'card', id })),
+      new: newItems.map(v => ({ kind: 'intro', id: v.id })),
+      sentences: Array.from({ length: PLAN.sentencePasses }, () => shuffle(newItems.map(v => ({ kind: 'sentence', id: v.id })))).flat(),
+      quick: newItems.map(v => ({ kind: 'quick', id: v.id })),
+      conversation: scene ? sceneSteps(scene) : [],
+      recall: shuffle(newItems.map(v => ({ kind: 'card', id: v.id + ':speak' }))), // Listen and Read cards start tomorrow
+    };
+    audioWarned = false;
+    S = makeSession(PLAN.order.flatMap(sec => (sec === 'quick' ? shuffle(steps.quick.slice()) : steps[sec]).map(x => Object.assign({}, x, { sec }))), true);
     nextStep();
+  }
+  // Put a step back n places from now, but never in the middle of a conversation.
+  function requeue(step, n) {
+    let i = Math.min(S.queue.length, n);
+    while (i > 0 && i < S.queue.length && S.queue[i - 1].scene && S.queue[i].scene) i++;
+    S.queue.splice(i, 0, step); S.total++;
   }
   function nextStep() {
     const step = S.queue.shift();
     if (!step) return screenDone();
+    S.cur = step;
+    if (S.main) { P.lesson = { day: today(), state: Object.assign({}, S, { queue: [step].concat(S.queue), cur: null }) }; save(); }
+    if (step.scene) return sceneStep(step);
+    if (step.kind === 'sentence') return sentenceStep(BY_ID[step.id]);
+    if (step.kind === 'quick') return quickStep(BY_ID[step.id], step);
     if (step.kind === 'intro') return screenIntro(BY_ID[step.id]);
     const [vid, type] = step.id.split(':');
     if (vid === 'k') return kanaCard(step.id);
@@ -274,8 +334,8 @@
     reviewCard(v, type, step.id);
   }
   const progressBar = () => `<div class="bar thin" role="progressbar" aria-label="Session progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${S ? Math.round((S.total - S.queue.length) / Math.max(1, S.total) * 100) : 0}"><i style="width:${S ? ((S.total - S.queue.length) / Math.max(1, S.total) * 100).toFixed(0) : 0}%"></i></div>`;
-  const topBar = () => `<header><button class="link" id="quit">✕ End</button>${progressBar()}</header>`;
-  function wireQuit() { document.getElementById('quit').onclick = () => { save(); screenHome(); }; }
+  const topBar = () => `<header><button class="link" id="quit">✕ ${S && S.main ? 'Pause' : 'End'}</button>${progressBar()}${S && S.cur && S.cur.sec ? `<span class="sec">${SECTIONS[S.cur.sec]}</span>` : ''}</header>`;
+  function wireQuit() { document.getElementById('quit').onclick = () => { stopAudio(); save(); screenHome(); }; }
 
   // A new item is shown as a flashcard: Japanese and audio on the front, meaning and context on the back.
   function screenIntro(v) {
@@ -324,12 +384,12 @@
     on('#grades button', 'click', e => {
       const n = e.currentTarget.dataset.n; keepNote();
       if (n === 'again') { // not learned yet: see the same new card again after a few others
-        S.queue.splice(Math.min(S.queue.length, 3), 0, { kind: 'intro', id: v.id }); S.total++; save(); return nextStep();
+        requeue({ kind: 'intro', id: v.id, sec: 'new' }, Math.min(3, S.queue.filter(s => s.kind === 'intro').length)); save(); return nextStep();
       }
       introduce(v, n === 'known'); daily().newItems++;
       const sid = v.id + ':speak';
-      if (n === 'known') S.queue = S.queue.filter(s => !(s.kind === 'card' && s.id.startsWith(v.id + ':')));
-      else if (!S.queue.some(s => s.id === sid)) { S.queue.push({ kind: 'card', id: sid }); S.total++; }
+      if (n === 'known') S.queue = S.queue.filter(s => s.scene || !(s.id === v.id || s.id.startsWith(v.id + ':')));
+      else if (!S.queue.some(s => s.id === sid)) requeue({ kind: 'card', id: sid, sec: 'recall' }, S.queue.length);
       save(); nextStep();
     });
   }
@@ -380,18 +440,180 @@
   function finishCard(cid, g) {
     grade(P.cards[cid], g);
     daily().reviews++; S.done++;
-    if (g === 1) { S.again++; S.queue.splice(Math.min(S.queue.length, 4), 0, { kind: 'card', id: cid }); S.total++; }
+    if (g === 1) { S.again++; requeue({ kind: 'card', id: cid, sec: S.cur && S.cur.sec }, 4); }
     save(); nextStep();
   }
   function screenDone() {
+    const main = S.main, left = dueCards().length;
+    if (main) P.lesson = null;
     S = null; save();
-    h(`<header><h1>Session done</h1></header><main>
-      <p>${daily().reviews} reviews and ${daily().newItems} new items today.</p>
-      <p class="muted">Reviews come back when you're about to forget them. Coming back tomorrow matters more than doing more today.</p>
+    h(`<header><h1>${main ? 'Lesson done' : 'Practice done'}</h1></header><main>
+      <p>Today: ${daily().newItems} new items, ${daily().reviews} cards${daily().scene ? ', 1 conversation' : ''}.</p>
+      <p class="muted">Everything comes back when you're about to forget it. Coming back tomorrow matters more than doing more today.</p>
       <button class="big primary" id="home">Home</button>
-      ${nextNew(1).length ? '<button class="big" id="more">Learn the next 5</button>' : ''}</main>`);
+      ${main && !left && nextNew(1).length ? '<button class="big" id="more">Learn the next 5</button>' : ''}</main>`);
     document.getElementById('home').onclick = screenHome;
-    const more = document.getElementById('more'); if (more) more.onclick = () => startSession(nextNew(5));
+    const more = document.getElementById('more'); if (more) more.onclick = () => startLesson(nextNew(5), null);
+  }
+
+  /* ---------- quick recall of a new item: English to Japanese, not graded into the schedule ---------- */
+  function quickStep(v, step) {
+    if (!P.introduced[v.id]) return nextStep();
+    h(`${topBar()}<main><p class="tag">Say it in Japanese before you look</p>
+      <div class="meaning big">${esc(v.meaning)}</div>${v.reg && v.reg !== 'any' ? `<p class="muted small center">(${esc(v.reg)})</p>` : ''}
+      ${micWidget()}
+      <div id="answer" hidden><hr><div class="jp huge">${wordHTML(v, P.settings.furigana)}</div>${showRomaji() ? `<div class="romaji">${esc(v.romaji)}</div>` : ''}
+        <div class="row center"><button id="play">🔊 Play</button><button id="slow" aria-label="Play slowly">🐢 Slow</button></div></div>
+      <div class="actions">
+        <div class="grades two" id="grades" hidden><button data-ok="0" class="again">Missed it<small>try again soon</small></button><button data-ok="1" class="good">Said it<small>next</small></button></div>
+        <button class="big primary" id="reveal">Show answer</button>
+      </div></main>`);
+    wireQuit(); wireSaidIt(v, () => speak(v.kana), () => speak(v.kana, true), () => requeue(Object.assign({}, step), 3));
+  }
+  // Shared by quick recall and conversation answers: reveal, suggest from the speech check, then Missed it / Said it.
+  function wireSaidIt(target, play, slow, onMiss, onReveal) {
+    let score = null;
+    wireMic(target, x => { score = x; });
+    document.getElementById('play').onclick = play;
+    document.getElementById('slow').onclick = slow;
+    document.getElementById('reveal').onclick = () => {
+      document.getElementById('answer').hidden = false; document.getElementById('grades').hidden = false; document.getElementById('reveal').hidden = true;
+      if (onReveal) onReveal();
+      if (score != null) $app.querySelector(`[data-ok="${score >= 0.6 ? 1 : 0}"]`).classList.add('suggest');
+      if (P.settings.autoplay) play();
+    };
+    on('#grades button', 'click', e => { if (e.currentTarget.dataset.ok === '0') onMiss(); nextStep(); });
+  }
+
+  /* ---------- a new item in its sentence ---------- */
+  function sentenceStep(v) {
+    if (!P.introduced[v.id]) return nextStep();
+    const kana = v.exRuby.map(([a, r]) => r || a).join('');
+    h(`${topBar()}<main><p class="tag">Listen, then say the whole sentence</p>
+      <div class="example"><div class="jp">${exHTML(v, P.settings.furigana)}</div></div>
+      <div class="row center"><button class="play-lg" id="play">🔊 Play</button><button id="slow" aria-label="Play slowly">🐢 Slow</button></div>
+      ${micWidget()}
+      <details class="center"><summary>Show the meaning</summary><p>${esc(v.exEn)}</p><p class="muted small"><span class="jp">${esc(written(v))}</span>: ${esc(v.meaning)}</p></details>
+      <div class="actions"><button class="big primary" id="next">Next</button></div></main>`);
+    wireQuit();
+    document.getElementById('play').onclick = () => speak(v.ex);
+    document.getElementById('slow').onclick = () => speak(v.ex, true);
+    document.getElementById('next').onclick = nextStep;
+    wireMic({ kana, kanji: v.ex });
+    if (P.settings.autoplay) speak(v.ex);
+  }
+
+  /* ---------- conversations: practice the real exchange, not only the words in it ---------- */
+  const SCENE_BY_ID = Object.fromEntries(SCENES.map(x => [x.id, x]));
+  const atOrLast = (list, i) => list[Math.min(i, list.length - 1)];
+  const PARTNER = { pitch: 0.8 }; // a lower voice for the other person
+  // One conversation a day: the one most overdue, otherwise the next new one.
+  function todaysScene() {
+    if (daily().scene || !PLAN.order.includes('conversation')) return null;
+    const due = SCENES.filter(x => P.scenes[x.id] && P.scenes[x.id].due <= endOfToday()).sort((a, b) => P.scenes[a.id].due - P.scenes[b.id].due);
+    return due[0] || SCENES.find(x => !P.scenes[x.id]) || null;
+  }
+  function sceneSteps(scene, full) {
+    const run = full ? PLAN.conversationRuns[0] : atOrLast(PLAN.conversationRuns, (P.scenes[scene.id] || { runs: 0 }).runs);
+    const mine = scene.lines.map((l, i) => l.who === 'Y' ? i : -1).filter(i => i >= 0), sec = 'conversation';
+    const steps = run.rounds.flatMap(kind => kind === 'listen' ? [{ scene: scene.id, kind, sec }]
+      : mine.map(line => ({ scene: scene.id, kind, line, sec, hide: run.hidePartnerText })));
+    return steps.concat({ scene: scene.id, kind: 'finish', sec });
+  }
+  function sceneStep(step) {
+    const scene = SCENE_BY_ID[step.scene]; stopAudio();
+    if (!scene) return nextStep();
+    ({ listen: sceneListen, repeat: sceneRepeat, answer: sceneAnswer, finish: sceneFinish })[step.kind](scene, step);
+  }
+  const say = (l, slow) => speak(l.jp, slow, l.who === 'P' ? PARTNER : null);
+  const lineJP = l => `<span class="jp">${rubyHTML(l.ruby, P.settings.furigana)}</span>`;
+  const sceneHead = (scene, tag) => `<p class="tag"><b>${esc(scene.title)}</b> · ${esc(scene.place)}</p><p class="tag">${tag}</p>`;
+
+  function sceneListen(scene) {
+    h(`${topBar()}<main>${sceneHead(scene, 'Listen to the whole conversation. Work out what you can before showing the English.')}
+      <div class="row center"><button class="play-lg" id="play">🔊 Play all</button><button id="en" aria-pressed="false">Show English</button></div>
+      <div class="chat" id="chat">${scene.lines.map((l, i) => `<button class="bubble ${l.who === 'Y' ? 'me' : ''}" data-l="${i}"><small>${l.who === 'Y' ? 'You' : 'Them'}</small>${lineJP(l)}<span class="en" hidden>${esc(l.en)}</span></button>`).join('')}</div>
+      <p class="muted small center">Tap a line to hear it again.</p>
+      <div class="actions"><button class="big primary" id="next">Next: your turn</button></div></main>`);
+    wireQuit();
+    const mark = i => $app.querySelectorAll('.bubble').forEach(b => b.classList.toggle('on', +b.dataset.l === i));
+    const playFrom = (i, token) => {
+      if (token !== playToken) return; mark(i);
+      if (i < scene.lines.length) speak(scene.lines[i].jp, false, { pitch: scene.lines[i].who === 'P' ? PARTNER.pitch : 1, onEnd: () => setTimeout(() => playFrom(i + 1, token), 350) });
+    };
+    document.getElementById('play').onclick = () => playFrom(0, ++playToken);
+    on('.bubble', 'click', e => { playToken++; const i = +e.currentTarget.dataset.l; mark(i); say(scene.lines[i]); });
+    document.getElementById('en').onclick = e => {
+      const show = e.currentTarget.getAttribute('aria-pressed') !== 'true';
+      e.currentTarget.setAttribute('aria-pressed', show); e.currentTarget.textContent = show ? 'Hide English' : 'Show English';
+      $app.querySelectorAll('.bubble .en').forEach(x => { x.hidden = !show; });
+    };
+    document.getElementById('next').onclick = () => { stopAudio(); nextStep(); };
+    if (P.settings.autoplay) playFrom(0, ++playToken);
+  }
+  function sceneRepeat(scene, step) {
+    const l = scene.lines[step.line];
+    h(`${topBar()}<main>${sceneHead(scene, 'Your line. Listen, then say it the same way.')}
+      <div class="line">${lineJP(l)}</div>
+      ${showRomaji() ? `<div class="romaji">${esc(l.romaji)}</div>` : ''}<div class="meaning">${esc(l.en)}</div>
+      <div class="row center"><button class="play-lg" id="play">🔊 Play</button><button id="slow" aria-label="Play slowly">🐢 Slow</button></div>
+      ${micWidget()}
+      <div class="actions"><button class="big primary" id="next">Next</button></div></main>`);
+    wireQuit();
+    document.getElementById('play').onclick = () => say(l);
+    document.getElementById('slow').onclick = () => say(l, true);
+    document.getElementById('next').onclick = nextStep;
+    wireMic({ kana: l.kana, kanji: l.jp });
+    if (P.settings.autoplay) say(l);
+  }
+  function sceneAnswer(scene, step) {
+    const l = scene.lines[step.line], before = scene.lines[step.line - 1];
+    const partner = before && before.who === 'P' ? before : null;
+    h(`${topBar()}<main>${sceneHead(scene, partner ? 'Listen and answer in Japanese.' : 'You speak first.')}
+      ${partner ? `<div class="chat"><button class="bubble" id="partner"><small>Them · tap to hear again</small>${step.hide ? '<span id="ptext" class="muted">🔊 Listen only</span>' : lineJP(partner)}</button></div>` : ''}
+      <div class="cue"><small>Your answer means</small><div>${esc(l.en)}</div></div>
+      ${micWidget()}
+      <div id="answer" hidden><hr><div class="line">${lineJP(l)}</div>${showRomaji() ? `<div class="romaji">${esc(l.romaji)}</div>` : ''}
+        <div class="row center"><button id="play">🔊 Play</button><button id="slow" aria-label="Play slowly">🐢 Slow</button></div>
+        ${partner ? `<p class="muted small center">They said: ${esc(partner.en)}</p>` : ''}</div>
+      <div class="actions">
+        <div class="grades two" id="grades" hidden><button data-ok="0" class="again">Missed it<small>try again soon</small></button><button data-ok="1" class="good">Said it<small>next line</small></button></div>
+        <button class="big primary" id="reveal">Show answer</button>
+      </div></main>`);
+    wireQuit();
+    if (partner) { document.getElementById('partner').onclick = () => say(partner); say(partner); }
+    wireSaidIt({ kana: l.kana, kanji: l.jp }, () => say(l), () => say(l, true), () => { // comes back after the other lines, until it is said
+      if (!S.missed.includes(step.line)) S.missed.push(step.line);
+      S.queue.splice(S.queue.findIndex(x => x.kind === 'finish'), 0, Object.assign({}, step)); S.total++;
+    }, () => { const pt = document.getElementById('ptext'); if (pt) pt.outerHTML = lineJP(partner); });
+  }
+  function sceneFinish(scene) {
+    const mine = scene.lines.filter(l => l.who === 'Y').length, missed = S.missed.length;
+    h(`${topBar()}<main><p class="tag"><b>${esc(scene.title)}</b></p>
+      <p class="center">You said ${mine - missed} of ${mine} lines on the first try.</p>
+      <section class="card"><h2>Now do it for real</h2><p>${esc(scene.real)}</p>
+        <p class="muted small">If someone else at home is learning too, run the conversation once together and swap roles.</p></section>
+      <div class="chat">${scene.lines.map(l => `<div class="bubble ${l.who === 'Y' ? 'me' : ''}"><small>${l.who === 'Y' ? 'You' : 'Them'}</small>${lineJP(l)}<span class="en">${esc(l.en)}</span></div>`).join('')}</div>
+      <div class="actions"><button class="big primary" id="next">${S.queue.length ? 'Next' : 'Finish'}</button></div></main>`);
+    wireQuit();
+    document.getElementById('next').onclick = () => {
+      const c = P.scenes[scene.id] || { runs: 0, last: '' };
+      if (c.last !== today()) { // extra practice on the same day doesn't move the schedule
+        const hard = missed / mine > PLAN.conversationRetryAbove;
+        c.due = Date.now() + (hard ? 1 : atOrLast(PLAN.conversationGaps, c.runs)) * DAY;
+        if (!hard) c.runs++;
+        c.last = today(); P.scenes[scene.id] = c;
+      }
+      daily().scene = daily().scene || scene.id; S.missed = [];
+      save(); nextStep();
+    };
+  }
+  function screenScenes() {
+    h(`<header><button class="link" id="back">‹ Home</button><h1>Conversations</h1></header><main>
+      <p class="muted small">Your lesson picks one a day. Tap any to practice it in full now.</p>
+      ${SCENES.map(x => `<button class="big pick scene" data-s="${x.id}"><b>${esc(x.title)}</b><small>${esc(x.place)}${P.scenes[x.id] ? ' · practiced' : ''}</small></button>`).join('')}</main>`);
+    document.getElementById('back').onclick = screenHome;
+    on('[data-s]', 'click', e => { audioWarned = false; S = makeSession(sceneSteps(SCENE_BY_ID[e.currentTarget.dataset.s], true)); nextStep(); });
   }
 
   /* ---------- kana ---------- */
@@ -422,8 +644,8 @@
       if (!P.kanaRows.includes(r.id)) P.kanaRows.push(r.id);
       r.chars.forEach(c => { if (!P.cards['k:' + c.ch]) P.cards['k:' + c.ch] = newCard(); });
       save();
-      S = { queue: shuffle(r.chars.map(c => ({ kind: 'card', id: 'k:' + c.ch }))), done: 0, again: 0 };
-      S.total = S.queue.length; nextStep();
+      S = makeSession(shuffle(r.chars.map(c => ({ kind: 'card', id: 'k:' + c.ch }))));
+      nextStep();
     };
   }
   function kanaCard(cid) {
@@ -470,7 +692,7 @@
     const s = P.settings;
     h(`<header><button class="link" id="back">‹ Home</button><h1>Settings</h1></header><main>
       <label>New items per day <select id="npd">${[3, 5, 8, 10, 15, 20].map(n => `<option ${n === s.newPerDay ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-      <p class="muted small">Each new item adds 3 cards (listen, read, speak). 8 a day is about 250 days for the core 500.</p>
+      <p class="muted small">Each new item is repeated through the lesson, then adds 3 review cards (listen, read, speak). If reviews pile up, the app slows new items down by itself.</p>
       <label>Romaji <select id="rom"><option value="auto">Until hiragana is learned</option><option value="on">Always</option><option value="off">Never</option></select></label>
       <label><input type="checkbox" id="furi" ${s.furigana ? 'checked' : ''}> Show furigana (kana over kanji) on answers</label>
       <label><input type="checkbox" id="auto" ${s.autoplay ? 'checked' : ''}> Play audio automatically</label>
